@@ -88,9 +88,11 @@ export async function captureElements(cwd, url, { timeoutMs = 20_000 } = {}) {
       if (!box || box.width < 2 || box.height < 2) continue;
       // A feed or a long grid can run thousands of pixels tall. The top MAX_ELEMENT_HEIGHT is what a card can show
       // anyway, and one prompt's upload must stay under the ingest limit (4.5 MB on Vercel), so tall elements are clipped.
+      // The clip is taken from the full page: a tall element that starts below the fold is outside the viewport,
+      // and a viewport-only clip there fails and took every other capture on the page down with it.
       const clipped = box.height > MAX_ELEMENT_HEIGHT;
       const png = clipped
-        ? await page.screenshot({ type: "png", clip: { x: box.x, y: box.y, width: box.width, height: MAX_ELEMENT_HEIGHT } })
+        ? await page.screenshot({ type: "png", fullPage: true, clip: { x: box.x, y: box.y, width: box.width, height: MAX_ELEMENT_HEIGHT } })
         : await h.screenshot({ type: "png" });
       if (png.length > MAX_SCREENSHOT_BYTES) continue;
       const html = await h.evaluate((el) => el.outerHTML);
