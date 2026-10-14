@@ -8,7 +8,8 @@ export const GATE_MAX_AGE = 60 * 60 * 24 * 30; // a month, then ask again
 
 /** Paths that stay open when the gate is on. */
 export function isOpenPath(pathname: string): boolean {
-  return pathname === "/gate" || pathname.startsWith("/api/ingest") || pathname.startsWith("/api/setup/hook");
+  // Token-authenticated routes stay open: the hook and the retry route check the bearer token themselves.
+  return pathname === "/gate" || pathname.startsWith("/api/ingest") || pathname.startsWith("/api/setup/hook") || /^\/api\/turns\/[^/]+\/summarize$/.test(pathname);
 }
 
 /** The cookie value that proves the password was entered: a hash, so the password itself never travels. */

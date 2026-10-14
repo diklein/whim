@@ -79,6 +79,7 @@ Rules:
 - Reuse an existing subject's slug whenever the change is to the same thing. Never invent a near-duplicate.
 - Prefer data-whim slugs found in the code: they are the canonical names.
 - Nest at most two levels: parentSlug must be an existing or newly listed top-level subject, or null.
+- List at most eight subjects. When a turn touches more, keep the eight most visible and let the summary cover the rest.
 - Keep names short and stable. Do not rename existing subjects.
 - codeSnippet must be copied verbatim from the diff's added lines. If the diff does not contain code for the subject, use null. Never invent code.
 - Any change to user-facing copy is a text subject: a heading, a label, button text, an empty state, a description, a tooltip. Name it by what it is (for example "Empty state headline"), and always fill textContent with the new copy itself, verbatim from the diff's added lines, without markup. A text subject without textContent is dropped.
