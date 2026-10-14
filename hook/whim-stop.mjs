@@ -11,6 +11,8 @@ const IMAGE = /\.(png|jpe?g|webp|gif|svg)$/i;
 const MAX_TEXT = 200_000;
 const MAX_IMAGE = 2_000_000;
 const MAX_DIFF = 300_000;
+// Whim runs on Vercel, where a request body over 4.5 MB is refused before the route sees it. Keep the JSON under this.
+const MAX_PAYLOAD = 3_800_000;
 
 let raw = "";
 process.stdin.setEncoding("utf8");
@@ -126,13 +128,41 @@ async function run(input) {
     if (await send(config.endpoint, token, readJson(p), whimDir)) rmSync(p, { force: true });
   }
   payload.queued = readdirSync(join(whimDir, "queue")).filter((f) => f.endsWith(".json")).length;
+  shrink(payload, MAX_PAYLOAD);
   if (!(await send(config.endpoint, token, payload, whimDir))) queue(whimDir, payload);
 }
 
 /**
- * Upload with one adaptation: if Whim rejects the payload as too big, drop the largest element capture and try
- * again, down to no captures at all. A prompt with its text and diff must land even when a screenshot cannot.
- * Every failure is written to .whim/last-error.log with Whim's reply, so a silent queue cannot build up unnoticed.
+ * Keep the upload under `budget` bytes of JSON by dropping what matters least first: the contents of changed
+ * images outside explorations/ (a photo added to public/ is not a subject, and the diff still names it), then the
+ * largest element screenshots, then exploration images. The prompt, diff and file list always land. What was
+ * dropped is noted on the turn so the gap is visible in Whim rather than silent.
+ */
+function shrink(payload, budget) {
+  const size = () => Buffer.byteLength(JSON.stringify(payload));
+  if (size() <= budget) return;
+  const isExploration = (f) => /(^|\/)explorations\//.test(f.path);
+  const hasContent = (f) => typeof f.content === "string" && f.content.length > 0;
+  const dropped = { files: [], shots: [] };
+  const dropFile = (f) => { dropped.files.push(f.path.split("/").pop()); delete f.content; delete f.encoding; delete f.mime; };
+  const largest = (list, pick) => list.filter(pick).sort((a, b) => b.content.length - a.content.length)[0];
+  let f;
+  while (size() > budget && (f = largest(payload.changedFiles, (x) => hasContent(x) && IMAGE.test(x.path) && !isExploration(x)))) dropFile(f);
+  while (size() > budget && payload.elements?.length) {
+    payload.elements.sort((a, b) => b.screenshot.length - a.screenshot.length);
+    dropped.shots.push(payload.elements.shift().slug);
+  }
+  while (size() > budget && (f = largest(payload.changedFiles, (x) => hasContent(x) && IMAGE.test(x.path)))) dropFile(f);
+  const notes = [];
+  if (dropped.files.length) notes.push(`${dropped.files.length} image file${dropped.files.length > 1 ? "s" : ""} too large to upload: ${dropped.files.join(", ")}`);
+  if (dropped.shots.length) notes.push(`${dropped.shots.length} screenshot${dropped.shots.length > 1 ? "s" : ""} too large to upload: ${dropped.shots.join(", ")}`);
+  if (notes.length) payload.captureError = trimError([payload.captureError, ...notes].filter(Boolean).join("; "));
+}
+
+/**
+ * Upload with one adaptation: if Whim still rejects the payload as too big, shrink it further and try again,
+ * down to the prompt and diff alone. Every failure is written to .whim/last-error.log with Whim's reply, so a
+ * silent queue cannot build up unnoticed.
  */
 async function send(endpoint, token, payload, whimDir) {
   for (let attempt = 0; attempt < 12; attempt++) {
@@ -147,10 +177,10 @@ async function send(endpoint, token, payload, whimDir) {
     const text = await res.text().catch(() => "");
     logError(whimDir, `upload rejected ${res.status}: ${text.slice(0, 400)}`);
     const tooBig = (res.status === 400 && /too_big|too big/i.test(text)) || res.status === 413;
-    if (!tooBig || !payload.elements?.length) return false;
-    payload.elements.sort((a, b) => b.screenshot.length - a.screenshot.length);
-    const dropped = payload.elements.shift();
-    payload.captureError = [payload.captureError, `${dropped.slug} screenshot too large to upload`].filter(Boolean).join("; ");
+    if (!tooBig) return false;
+    const before = Buffer.byteLength(JSON.stringify(payload));
+    shrink(payload, Math.floor(before * 0.7));
+    if (Buffer.byteLength(JSON.stringify(payload)) === before) return false; // nothing left to drop
   }
   return false;
 }
