@@ -38,7 +38,7 @@ export function TurnFeed({ turns, now, slim = false }: { turns: TurnSummary[]; n
                 Summary failed. <RetrySummary turnId={t.id} />
               </p>
             )}
-            {t.captureNote && <p className="text-xs font-medium text-destructive">Capture problem: {t.captureNote}</p>}
+            {t.captureNote && <p className="text-xs font-medium text-destructive">Capture note: {t.captureNote}</p>}
             {!slim && t.versions.length > 0 && (
               <VersionGrid
                 embedded

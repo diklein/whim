@@ -1,0 +1,14 @@
+{
+  "name": "whim",
+  "owner": {
+    "name": "David Klein"
+  },
+  "plugins": [
+    {
+      "name": "whim",
+      "source": "./plugin",
+      "description": "Design history for projects built with Claude Code."
+    }
+  ],
+  "description": "Whim: design history for projects built with Claude Code."
+}

@@ -4,7 +4,11 @@ import { useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Collapsible } from "radix-ui";
-import { ActivityIcon, ArchiveIcon, ChevronRightIcon, ComponentIcon, HandIcon, ImageIcon, LayoutTemplateIcon, PaletteIcon, Settings2Icon, TypeIcon } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { ActivityIcon, ArchiveIcon, CheckIcon, ChevronRightIcon, ChevronsUpDownIcon, ComponentIcon, HandIcon, ImageIcon, LayoutTemplateIcon, PaletteIcon, PauseIcon, PlayIcon, Settings2Icon, TypeIcon } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
+import { setProjectPaused, switchProject } from "@/lib/actions";
 import type { SubjectKind } from "@/db/schema";
 import type { CaptureStatus, SidebarSubject } from "@/lib/types";
 import { LogoMark } from "./logo";
@@ -28,8 +32,15 @@ type Group = { label: string; subjects: SidebarSubject[] };
  * The sidebar on the shadcn sidebar-07 model, minus its collapsing: identity on top, grouped subjects with an icon
  * per kind, Shelved and Setup at the bottom. Always open on desktop; a sheet behind a Menu button on phones.
  */
-export function AppSidebar({ project, capture, lastCapture, groups, passedCount }: { project: string; capture: CaptureStatus; lastCapture: string | null; groups: Group[]; passedCount: number }) {
+export function AppSidebar({ project, projects, capture, lastCapture, groups, passedCount, local }: { project: string; projects: { slug: string; name: string }[]; capture: CaptureStatus; lastCapture: string | null; groups: Group[]; passedCount: number; /** Set when the project's folder is on this machine: the tile can pause and resume capture. */ local: { slug: string; paused: boolean } | null }) {
   const path = usePathname();
+  const router = useRouter();
+  const togglePause = async () => {
+    if (!local) return;
+    const r = await setProjectPaused(local.slug, !local.paused);
+    toast(r.message);
+    router.refresh();
+  };
   const isActive = (href: string, exact = false) => (exact ? path === href : path === href || path.startsWith(href + "/"));
   // Nothing captured yet: no Live, no subjects, no footer. Just a welcome while Setup is finished.
   const fresh = groups.length === 0 && capture === "none";
@@ -39,18 +50,47 @@ export function AppSidebar({ project, capture, lastCapture, groups, passedCount 
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" asChild>
-              <Link href="/" data-whim="whim-logo">
-                <span className="flex aspect-square size-9 items-center justify-center overflow-hidden rounded-lg border bg-white text-foreground shadow-[0_1px_2px_oklch(0_0_0/6%)]">
-                  {/* The menu button sizes every descendant svg to 16px with a higher-specificity rule; the mark opts out. */}
-                  <LogoMark className="size-6!" />
-                </span>
-                <span className="grid flex-1 self-center text-left text-sm leading-tight">
-                  <span className="truncate font-semibold">{project}</span>
-                  {!fresh && <HookStatus status={capture} lastCapture={lastCapture} />}
-                </span>
-              </Link>
-            </SidebarMenuButton>
+            {projects.length > 1 || local ? (
+              /* Several tracked projects, or one the viewer can pause: the tile is a menu. Otherwise it is the link home. */
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <SidebarMenuButton size="lg" data-whim="whim-logo" aria-label={`Project: ${project}. ${projects.length > 1 ? "Switch project or pause capture" : "Pause or resume capture"}`}>
+                    <Identity project={project} fresh={fresh} capture={capture} lastCapture={lastCapture} />
+                    <ChevronsUpDownIcon className="ml-auto text-muted-foreground" aria-hidden="true" />
+                  </SidebarMenuButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width) min-w-56">
+                  {projects.length > 1 && (
+                    <>
+                      <DropdownMenuLabel className="text-xs text-muted-foreground">Projects</DropdownMenuLabel>
+                      <DropdownMenuSeparator />
+                      {projects.map((p) => (
+                        <DropdownMenuItem key={p.slug} onSelect={() => void switchProject(p.slug)} aria-current={p.name === project ? "true" : undefined}>
+                          <span className="truncate">{p.name}</span>
+                          {p.name === project && <CheckIcon className="ml-auto" aria-hidden="true" />}
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  )}
+                  {local && (
+                    <>
+                      {projects.length > 1 && <DropdownMenuSeparator />}
+                      {/* The same flag /whim pause writes; the hooks read it before every prompt. */}
+                      <DropdownMenuItem onSelect={() => void togglePause()} data-whim="whim-pause-control">
+                        {local.paused ? <PlayIcon aria-hidden="true" /> : <PauseIcon aria-hidden="true" />}
+                        <span>{local.paused ? "Resume capture" : "Pause capture"}</span>
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <SidebarMenuButton size="lg" asChild>
+                <Link href="/" data-whim="whim-logo">
+                  <Identity project={project} fresh={fresh} capture={capture} lastCapture={lastCapture} />
+                </Link>
+              </SidebarMenuButton>
+            )}
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
@@ -94,6 +134,22 @@ export function AppSidebar({ project, capture, lastCapture, groups, passedCount 
       </SidebarFooter>}
       </nav>
     </Sidebar>
+  );
+}
+
+/** The mark, the project name, and the hook status under it. */
+function Identity({ project, fresh, capture, lastCapture }: { project: string; fresh: boolean; capture: CaptureStatus; lastCapture: string | null }) {
+  return (
+    <>
+      <span className="flex aspect-square size-9 items-center justify-center overflow-hidden rounded-lg border bg-white text-foreground shadow-[0_1px_2px_oklch(0_0_0/6%)]">
+        {/* The menu button sizes every descendant svg to 16px with a higher-specificity rule; the mark opts out. */}
+        <LogoMark className="size-6!" />
+      </span>
+      <span className="grid flex-1 self-center text-left text-sm leading-tight">
+        <span className="truncate font-semibold">{project}</span>
+        {!fresh && <HookStatus status={capture} lastCapture={lastCapture} />}
+      </span>
+    </>
   );
 }
 
@@ -200,9 +256,9 @@ function Count({ n, unit = "versions" }: { n: number; unit?: string }) {
  * hook itself, so it never claims to be connected.
  */
 function HookStatus({ status, lastCapture }: { status: CaptureStatus; lastCapture: string | null }) {
-  const label = status === "capturing" ? "Capturing…" : status === "idle" ? `Last capture ${lastCapture ?? "unknown"}` : "Not connected";
+  const label = status === "paused" ? "Paused" : status === "capturing" ? "Capturing…" : status === "idle" ? `Last capture ${lastCapture ?? "unknown"}` : "Not connected";
   return (
-    <span data-whim="whim-hook-status" role="status" className={cn("w-fit max-w-full truncate text-xs", status === "none" ? "font-medium text-destructive" : "text-muted-foreground", status === "capturing" && "text-shimmer")}>
+    <span data-whim="whim-hook-status" role="status" className={cn("w-fit max-w-full truncate text-xs", status === "none" ? "font-medium text-destructive" : "text-muted-foreground", status === "paused" && "font-medium", status === "capturing" && "text-shimmer")}>
       {label}
     </span>
   );

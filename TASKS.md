@@ -126,3 +126,32 @@ Build order from `docs/spec.md`. Six hours. Check items off as they land. If beh
 - [x] Setup is a download (`/api/setup/hook`, a tar of `hook/*.mjs`) plus one prompt for Claude Code that installs the hook, config, settings, and CLAUDE.md snippet.
 - [ ] Hook sends SVGs as text, PNG/JPG/WebP/GIF as base64, skips files over 200KB text / 2MB image. No tests.
 - [ ] Repo has no commits and no remote. Setup and the README point at `https://github.com/diklein/whim` (override with `NEXT_PUBLIC_WHIM_REPO`); create that repo and push before sharing a deployment, or the hook URLs in the setup prompt will 404.
+
+## Productize (Oct 22): plugin and local-first
+
+Field test of `/whim init` on a real project: `docs/init-report-vignelli-2026-10-22.md`. Its findings drove the items marked Oct 22 below.
+
+Plan and reasons in `docs/productize.md`. Nobody pays; local-first; the Vercel stack stays for the deployed path.
+
+- [x] Plugin skeleton in `plugin/` (the root marketplace points there so an install copies no `node_modules`): `plugin.json` with no required `userConfig`, `hooks/hooks.json` (exec form, Stop async, SessionStart async browser install, hooks no-op without `whim.config.json`), `skills/conventions/SKILL.md` hidden from the slash menu so `/whim` is unambiguous
+- [x] `/whim` command: port from the dev script, routes, include, config, gitignore, `git init` when missing, tag count, two-second dev URL probe with title; nothing installed, nothing asked. Starting the viewer is done once it has booted once on the machine; a fresh machine still needs the clone, which waits on `whim-design`
+- [x] SessionStart: one-line install notice (a toast, once per machine, in an untracked project), browser install in the background
+- [x] Status line: hooks module with `$.ui.status` showing tracking, last capture, capturing, paused, queued; cleared in untracked projects; `/whim pause|resume|status` answered by the module
+- [x] Viewer awareness (from `docs/viewer-report-vignelli-2026-10-22.md`): the viewer records itself in `~/.whim/viewer.json` on boot; init, status, session start and the status line probe its origin; the plugin starts it from the known checkout when it is down; the queue message names the command
+- [x] Next.js 16.4.2 (critical advisory on 16.4.0; the dev command stopped once to say so)
+- [x] `/whim untrack`: removes config, `.whim/`, the snapshot ref and the gitignore line; tags and viewer history stay; plugin removal is `claude plugin uninstall whim@whim`
+- [x] Pause and resume: `/whim pause`, `/whim resume`, and the viewer's project tile (writes the same `.whim/paused`, runs the same baseline on resume); hooks exit early; "Paused" in the sidebar status and the status line
+- [x] Setup page becomes a status page on localhost: viewer, plugin, labels, browser, tracked projects with hook state, each with its fix; deployed keeps the token steps, rewritten for the plugin flow
+- [x] Browser install into `~/.whim/browser` on SessionStart (async, background); capture resolves Playwright from the project or from there; nothing added to the tracked project
+- [~] Zero-config capture: init lists static routes as `urls` and picks `include` from existing folders; an untagged page is a warning with its title; primitives (buttons, fields) are captured untagged as pattern subjects with contact sheets, and the pages the diff touched are captured too (Oct 22, verified in Vignelli: a border-radius change gave a Button card from / and /controls); full-page and landmark fallback captures still open; photo-heavy projects need per-file uploads and JPEG screenshots (see the Oct 22 note below)
+- [x] `projects` table, `project_id` on turns, subjects and versions, slug unique per project, hook sends the project, ingest creates it, every read scoped, sidebar switcher with a cookie; one-time `scripts/db-migrate-projects.mjs`. Per-project tokens not built (local mode has none; deployed mode keeps the one `WHIM_TOKEN`)
+- [x] Secret filter on diff, files, prompt and reply (`plugin/hook/whim-secrets.mjs`); env files, keys and certificates always skipped; `.whimignore`; `/whim dry-run`
+- [x] `last_assistant_message` travels as `response` on the turn; it is the summary when no model is available, with data-whim tags as subjects
+- [~] End-to-end on a fresh `create-next-app`: config as init writes it, hooks, screenshot through `~/.whim/browser`, packaged viewer on PGlite, summary through `claude -p`, all verified Oct 22 from a script; `/whim init` itself was last run by hand in Vignelli
+- [x] MIT license, README rewritten for local-first, `.env.example`; the untracked `src/lib/studio-*`, `src/videos`, `whim-launch` folders are excluded in `tsconfig.json` (they are not deleted)
+- [x] PGlite behind the Drizzle schema (`src/db/index.ts`, migrations in `drizzle/`), disk file store behind `putFile`/`fetchStored` (`src/lib/store.ts`, `/api/file/<key>`)
+- [~] `whim-design` package built (`pnpm package`: standalone build as `app.tgz`, `bin/whim-design.mjs` with `start` and `status`, unpacks to `~/.whim/viewer/<version>`); the plugin starts it when it is on PATH; publishing to npm is the one step left (`npm publish dist/whim-design`)
+- [x] Local AI chain in `src/lib/model.ts`: AI Gateway, then `claude -p --json-schema --setting-sources ""` from `~/.whim/model`, then none
+- [~] Deploy Button in the README with Neon (integration) and Blob `stores`; not yet clicked through
+- [ ] Launch: Show HN with the video, plugin marketplace, community lists
+- [ ] Photos (Oct 22, from the Art Vandelay site): a turn that adds a folder of photos under `public/` sends their bytes for nothing (only `explorations/` images become subjects) and trips the 4.5 MB body limit, and a photo-heavy element's 2x PNG can pass 2.5 MB and be dropped. Plan: upload files one request at a time after the turn lands (`/api/ingest/files?turn=`), so no single body carries them; JPEG at quality 80 for an element whose PNG is over 1 MB; images outside `explorations/` become asset subjects grouped by folder; `.whimignore` for photo folders that are not design

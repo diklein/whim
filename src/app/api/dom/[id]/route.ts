@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/db";
+import { fetchStored } from "@/lib/store";
 
 /**
  * Serves a version's DOM snapshot from Whim's own origin. Blob sends HTML as an attachment with a
@@ -10,7 +11,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/dom/[id]">) {
   if (!/^[0-9a-f-]{36}$/.test(id)) return new Response("Not found", { status: 404 });
   const v = await db.query.versions.findFirst({ where: eq(schema.versions.id, id), columns: { domSnapshotUrl: true } });
   if (!v?.domSnapshotUrl) return new Response("No snapshot", { status: 404 });
-  const upstream = await fetch(v.domSnapshotUrl);
+  const upstream = await fetchStored(v.domSnapshotUrl);
   if (!upstream.ok) return new Response("Snapshot unavailable", { status: 502 });
   const html = await upstream.text();
   return new Response(html, {

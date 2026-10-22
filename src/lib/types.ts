@@ -50,7 +50,7 @@ export type SidebarSubject = {
   children: SidebarSubject[];
 };
 
-export type CaptureStatus = "capturing" | "idle" | "none";
+export type CaptureStatus = "capturing" | "idle" | "none" | "paused";
 
 export type TurnSummary = {
   id: string;

@@ -4,6 +4,7 @@ import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { connection } from "next/server";
 import { getShelved } from "@/db/queries";
+import { getCurrentProject } from "@/lib/project";
 import { clockTime, relativeTime } from "@/lib/format";
 import { PreviewCard } from "@/components/preview-card";
 import { EmptyState } from "@/components/empty-state";
@@ -13,7 +14,8 @@ export const metadata: Metadata = { title: "Shelved" };
 
 /** Every rejected version across subjects: ideas kept for later. */
 async function ShelvedPageContent() {
-  const items = await getShelved();
+  const project = await getCurrentProject();
+  const items = project ? await getShelved(project.id) : [];
   await connection(); // relative times depend on the clock
   return (
     <div className="flex flex-col gap-4 px-5 py-5 md:px-8">

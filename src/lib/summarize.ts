@@ -1,34 +1,35 @@
-import { generateText, Output } from "ai";
-import { and, eq, inArray, isNotNull, isNull, ne, notInArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { turnAnalysisSchema, type TurnAnalysis } from "./ai-schema";
-import { slugify } from "./classify";
+import { planPrune, resolveSubjects, type ResolvedSubject } from "./attribute";
+import { isPatternSlug } from "./patterns";
+import { titleCase } from "./classify";
+import { structured } from "./model";
 
 const { turns, subjects, versions } = schema;
 
-export const SUMMARY_MODEL = process.env.WHIM_MODEL ?? "anthropic/claude-sonnet-5.5";
-// Tried in order when the primary is unavailable (for example on a gateway free tier).
-export const FALLBACK_MODELS = (process.env.WHIM_FALLBACK_MODELS ?? "openai/gpt-5.2,google/gemini-2.5-flash")
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);
 const MAX_DIFF_CHARS = 14_000;
 
 /**
  * The AI layer: one structured call that writes the turn summary and names the subjects it touched.
  * Deterministic capture already happened; this only labels. Every label stays editable.
  */
-export async function summarizeTurn(turnId: string, opts: { pageSlugs?: string[] } = {}): Promise<{ ok: boolean; error?: string }> {
+export async function summarizeTurn(turnId: string, opts: { pageSlugs?: string[]; patternSlugs?: string[] } = {}): Promise<{ ok: boolean; error?: string }> {
   const turn = await db.query.turns.findFirst({ where: eq(turns.id, turnId) });
   if (!turn) return { ok: false, error: "turn not found" };
 
   await db.update(turns).set({ status: "summarizing" }).where(eq(turns.id, turnId));
 
   try {
-    const { output, bySlug, whimSlugs } = await analyzeTurn(turn, opts);
-    await applyAnalysis(turn, output, bySlug, new Set(whimSlugs));
-    await pruneUnclaimedElements(turn, output, bySlug);
-    await db.update(turns).set({ summary: output.summary, status: "ready" }).where(eq(turns.id, turnId));
+    const { output, bySlug, whimSlugs, patternSlugs } = await analyzeTurn(turn, opts);
+    // The model's subjects, attributed: an untagged part lands on its primitive pattern or on its tagged parent.
+    const resolved = resolveSubjects(output, new Set(whimSlugs), bySlug, { patternSlugs, diff: turn.diff ?? "" });
+    const unplaced = await applyAnalysis(turn, resolved, bySlug, new Set(whimSlugs));
+    await pruneUnclaimedElements(turn, resolved, bySlug);
+    // A subject with nothing deterministic behind it is not dropped in silence: the turn says so.
+    const gap = unplaced.length ? `Not placed: ${unplaced.join(", ")} (no data-whim tag and no matching pattern)` : null;
+    const captureNote = [turn.captureNote?.replace(/;? ?Not placed: [^;]*(\(no data-whim[^)]*\))?/, "").trim() || null, gap].filter(Boolean).join("; ") || null;
+    await db.update(turns).set({ summary: output.summary, status: "ready", captureNote }).where(eq(turns.id, turnId));
     return { ok: true };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
@@ -39,9 +40,9 @@ export async function summarizeTurn(turnId: string, opts: { pageSlugs?: string[]
 }
 
 /** The model call alone: reads the turn and the subject list, writes nothing. Used by summarizeTurn and by dry runs. */
-export async function analyzeTurn(turn: typeof turns.$inferSelect, opts: { pageSlugs?: string[] } = {}) {
+export async function analyzeTurn(turn: typeof turns.$inferSelect, opts: { pageSlugs?: string[]; patternSlugs?: string[] } = {}) {
   {
-    const existing = await db.select().from(subjects);
+    const existing = await db.select().from(subjects).where(eq(subjects.projectId, turn.projectId));
     const bySlug = new Map(existing.map((s) => [s.slug, s]));
     const byId = new Map(existing.map((s) => [s.id, s]));
     const existingList = existing.map((s) => ({
@@ -60,16 +61,37 @@ export async function analyzeTurn(turn: typeof turns.$inferSelect, opts: { pageS
         .where(and(eq(versions.turnId, turn.id), isNotNull(versions.imageHash), isNull(versions.filePath)))
     ).map((r) => r.slug);
 
-    const { output } = await generateText({
-      model: SUMMARY_MODEL,
-      output: Output.object({ schema: turnAnalysisSchema }),
-      system: SYSTEM,
-      prompt: buildPrompt({ turn, existingList, whimSlugs, changedElements }),
-      temperature: 0,
-      providerOptions: { gateway: { models: FALLBACK_MODELS } },
-    });
-    return { output, bySlug, whimSlugs, changedElements };
+    // Patterns on the page: sent by this capture, else every pattern subject the project already has.
+    const patternSlugs = opts.patternSlugs?.length ? opts.patternSlugs : existing.filter((s) => s.kind === "pattern" && isPatternSlug(s.slug)).map((s) => s.slug);
+    const answer = await structured({ system: SYSTEM, prompt: buildPrompt({ turn, existingList, whimSlugs, changedElements, patternSlugs }), schema: turnAnalysisSchema });
+    const output = answer?.output ?? withoutModel(turn, whimSlugs, bySlug);
+    return { output, bySlug, whimSlugs, patternSlugs, changedElements, source: answer?.source ?? "none" };
   }
+}
+
+/**
+ * Labels with no model at all: the agent's own last reply (its first sentence) is the summary, and every data-whim
+ * element the turn touched is a subject named from its slug. Nothing is guessed; what the capture saw is what shows.
+ */
+function withoutModel(turn: typeof turns.$inferSelect, whimSlugs: string[], bySlug: Map<string, typeof subjects.$inferSelect>): TurnAnalysis {
+  const reply = (turn.response ?? "").replace(/[#*`_>]/g, "").replace(/\s+/g, " ").trim();
+  const sentence = reply.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? reply;
+  const summary = sentence ? sentence.slice(0, 160) : turn.diff?.trim() ? "Changed, with no model to describe it." : "No visible design change.";
+  const paths = turn.changedPaths;
+  return {
+    summary,
+    subjects: whimSlugs.slice(0, 8).map((slug) => ({
+      slug,
+      name: bySlug.get(slug)?.name ?? titleCase(slug),
+      kind: bySlug.get(slug)?.kind ?? "component",
+      parentSlug: null,
+      changeType: "layout",
+      note: null,
+      filePath: paths.find((p) => /\.(tsx|jsx|vue|svelte|astro|html)$/.test(p)) ?? null,
+      codeSnippet: null,
+      textContent: null,
+    })),
+  };
 }
 
 const SYSTEM = `You label design history for Whim. A developer prompted a coding agent; you see the prompt and what changed. Write a one-sentence summary and name the subjects touched.
@@ -78,6 +100,8 @@ Rules:
 - A subject is a piece of UI (component), a recurring pattern, user-facing copy (text), a palette or color token (color), or an image or icon (asset). Config, tests, build files, and docs are not subjects.
 - Reuse an existing subject's slug whenever the change is to the same thing. Never invent a near-duplicate.
 - Prefer data-whim slugs found in the code: they are the canonical names.
+- UI primitives are patterns with reserved slugs, listed under "## Pattern slugs on the page": button, input, select, textarea, checkbox, radio, range. A change to how buttons look, anywhere on the page, is a pattern subject with slug "button" (kind pattern, parentSlug null), not a new component. The same for the other primitives.
+- Styling is a design change even when copy also changed. When a diff edits an element's classes or styles (color, background, border, radius, size, casing, tracking, weight, shadow), emit a component or pattern subject for that element with changeType "layout" or "color", in addition to any text subject for the changed copy. "Live Controls" becoming "Live controls" with its uppercase and tracking classes removed is a text subject and a button pattern subject.
 - Nest at most two levels: parentSlug must be an existing or newly listed top-level subject, or null.
 - List at most eight subjects. When a turn touches more, keep the eight most visible and let the summary cover the rest.
 - Keep names short and stable. Do not rename existing subjects.
@@ -98,13 +122,15 @@ function buildPrompt(args: {
   existingList: { slug: string; name: string; kind: string; parentSlug: string | null }[];
   whimSlugs: string[];
   changedElements: string[];
+  patternSlugs: string[];
 }) {
-  const { turn, existingList, whimSlugs, changedElements } = args;
+  const { turn, existingList, whimSlugs, changedElements, patternSlugs } = args;
   const diff = (turn.diff ?? "").slice(0, MAX_DIFF_CHARS);
   return [
     `## Prompt\n${turn.prompt}`,
     `## Changed files\n${turn.changedPaths.length ? turn.changedPaths.map((p) => `- ${p}`).join("\n") : "(none recorded)"}`,
     `## data-whim slugs in the change\n${whimSlugs.length ? whimSlugs.join(", ") : "(none)"}`,
+    `## Pattern slugs on the page\n${patternSlugs.length ? patternSlugs.join(", ") : "(none captured)"}`,
     `## Elements whose screenshot changed\n${changedElements.length ? changedElements.join(", ") : "(none)"}`,
     `## Existing subjects\n${existingList.length ? existingList.map((s) => `- ${s.slug} (${s.kind}) "${s.name}"${s.parentSlug ? ` under ${s.parentSlug}` : ""}`).join("\n") : "(none yet)"}`,
     `## Diff${diff.length < (turn.diff ?? "").length ? " (truncated)" : ""}\n\`\`\`diff\n${diff || "(empty)"}\n\`\`\``,
@@ -113,34 +139,38 @@ function buildPrompt(args: {
 
 async function applyAnalysis(
   turn: typeof turns.$inferSelect,
-  out: TurnAnalysis,
+  resolved: ResolvedSubject[],
   bySlug: Map<string, typeof subjects.$inferSelect>,
   whimSlugs: Set<string>,
 ) {
   // Parents first so children can reference them.
-  const ordered = [...out.subjects].sort((a, b) => Number(!!a.parentSlug) - Number(!!b.parentSlug));
+  const ordered = [...resolved].sort((a, b) => Number(!!a.parentSlug) - Number(!!b.parentSlug));
   const touched: string[] = [];
+  const unplaced: string[] = [];
 
   for (const s of ordered) {
-    const slug = slugify(s.slug);
-    if (!slug) continue;
+    const slug = s.slug;
     let row = bySlug.get(slug);
-    const parentSlug = s.parentSlug ? slugify(s.parentSlug) : null;
+    const parentSlug = s.parentSlug;
     const parent = parentSlug && parentSlug !== slug ? bySlug.get(parentSlug) : undefined;
     // Two levels max: a parent must itself be top-level.
     const parentId = parent && !parent.parentId ? parent.id : null;
 
     if (!row) {
       // Capture is deterministic; AI sits on top. A brand-new component or pattern needs a data-whim
-      // slug behind it, or it is just a code file the model noticed. Text, color, and asset subjects
-      // arrive through the explorations conventions, so they are allowed.
-      if ((s.kind === "component" || s.kind === "pattern") && !whimSlugs.has(slug)) continue;
+      // slug behind it, or it is just a code file the model noticed (a part of a tagged element was already
+      // folded into that element by resolveSubjects). Text, color, and asset subjects arrive through the
+      // explorations conventions, so they are allowed.
+      if ((s.kind === "component" || s.kind === "pattern") && !whimSlugs.has(slug) && !isPatternSlug(slug)) {
+        unplaced.push(s.from ?? slug);
+        continue;
+      }
       [row] = await db
         .insert(subjects)
-        .values({ slug, name: s.name.trim() || slug, kind: s.kind, parentId, lastChangedAt: turn.createdAt, changeCount: 0 })
+        .values({ projectId: turn.projectId, slug, name: s.name.trim() || slug, kind: s.kind, parentId, lastChangedAt: turn.createdAt, changeCount: 0 })
         .onConflictDoNothing()
         .returning();
-      if (!row) row = (await db.query.subjects.findFirst({ where: eq(subjects.slug, slug) }))!;
+      if (!row) row = (await db.query.subjects.findFirst({ where: and(eq(subjects.projectId, turn.projectId), eq(subjects.slug, slug)) }))!;
       bySlug.set(slug, row);
     }
     touched.push(row.id);
@@ -164,6 +194,7 @@ async function applyAnalysis(
       continue;
     }
     await db.insert(versions).values({
+      projectId: turn.projectId,
       subjectId: row.id,
       turnId: turn.id,
       filePath: s.filePath,
@@ -176,6 +207,7 @@ async function applyAnalysis(
   }
 
   await recount(touched);
+  return unplaced;
 }
 
 /**
@@ -183,13 +215,23 @@ async function applyAnalysis(
  * live data. The model saw the diff and said which parts were designed differently; the rest of this turn's
  * element versions are capture noise and are dropped, so a card's description always matches its picture.
  */
-async function pruneUnclaimedElements(turn: typeof turns.$inferSelect, out: TurnAnalysis, bySlug: Map<string, typeof subjects.$inferSelect>) {
+async function pruneUnclaimedElements(turn: typeof turns.$inferSelect, resolved: ResolvedSubject[], bySlug: Map<string, typeof subjects.$inferSelect>) {
   // The prompt names every element that rendered differently, so a capture the model still left out is one it
   // judged to show only live data (a time, a count, a status word). Keeping it would give the card a description
-  // borrowed from the turn, about something else entirely.
-  const claimed = out.subjects.map((s) => bySlug.get(slugify(s.slug))?.id).filter((id): id is string => !!id);
-  const where = and(eq(versions.turnId, turn.id), isNotNull(versions.imageHash), isNull(versions.filePath), eq(versions.status, "none"), ...(claimed.length ? [notInArray(versions.subjectId, claimed)] : []));
-  const dropped = await db.delete(versions).where(where).returning({ subjectId: versions.subjectId });
+  // borrowed from the turn, about something else entirely. Patterns are kept while a UI file changed; see planPrune.
+  const candidates = await db
+    .select({ id: versions.id, subjectId: versions.subjectId, subjectSlug: subjects.slug, kind: subjects.kind, imageHash: versions.imageHash, filePath: versions.filePath, status: versions.status })
+    .from(versions)
+    .innerJoin(subjects, eq(subjects.id, versions.subjectId))
+    .where(eq(versions.turnId, turn.id));
+  const ids = planPrune({
+    claimedSlugs: new Set(resolved.map((s) => s.slug).filter((slug) => bySlug.has(slug))),
+    versions: candidates.map((c) => ({ ...c, hasImage: c.imageHash != null })),
+    changedPaths: turn.changedPaths,
+    diffEmpty: !(turn.diff ?? "").trim(),
+  });
+  if (!ids.length) return;
+  const dropped = await db.delete(versions).where(inArray(versions.id, ids)).returning({ subjectId: versions.subjectId });
   if (dropped.length) await recount(dropped.map((d) => d.subjectId));
 }
 

@@ -12,4 +12,5 @@ await sql`delete from versions`;
 await sql`delete from subjects`;
 await sql`delete from turns`;
 await sql`delete from fonts`;
+await sql`delete from projects`;
 console.log(`Reset. ${turnsBefore} prompts removed. Restart pnpm dev so Whim's read cache lets go of the old data.`);

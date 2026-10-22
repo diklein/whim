@@ -6,6 +6,7 @@ export default defineConfig({
   schema: "./src/db/schema.ts",
   out: "./drizzle",
   dialect: "postgresql",
-  dbCredentials: { url: process.env.DATABASE_URL! },
+  // `generate` needs no database; `push` (Neon only) does.
+  dbCredentials: { url: process.env.DATABASE_URL ?? "postgres://unused" },
   strict: true,
 });

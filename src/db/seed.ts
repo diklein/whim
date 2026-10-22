@@ -1,7 +1,7 @@
 // Seeds a day of Tracker history so the UI never waits on capture.
 // Run: pnpm db:seed   (idempotent: wipes and reinserts)
 import { createHash } from "node:crypto";
-import { put } from "@vercel/blob";
+import { putFile } from "@/lib/store";
 import { db, schema } from "./index";
 import {
   headlines,
@@ -13,18 +13,13 @@ import {
   sidebarVersions,
 } from "./seed/content";
 
-const { turns, subjects, versions } = schema;
+const { turns, subjects, versions, projects } = schema;
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 async function upload(body: string, ext: "svg" | "html", contentType: string) {
   const hash = sha(body);
-  const { url } = await put(`files/${hash}.${ext}`, body, {
-    access: "public",
-    contentType,
-    addRandomSuffix: false,
-    allowOverwrite: true,
-  });
+  const { url } = await putFile(`files/${hash}.${ext}`, body, contentType);
   return { url, hash };
 }
 
@@ -47,20 +42,22 @@ const T = [
 ];
 
 async function main() {
-  // Only the seed's own rows go: its turns have a 12-character sha, real captures carry git's 40. Whim's own history stays.
+  // The seed is a project of its own, "Tracker", so Whim's own history is never touched. Re-seeding replaces it.
   console.log("Removing the previous seed…");
-  const seedTurns = await db.select({ id: turns.id }).from(turns).where(sql`length(${turns.snapshotSha}) = 12 and ${turns.diff} is null`);
-  if (seedTurns.length) {
-    await db.delete(versions).where(inArray(versions.turnId, seedTurns.map((t) => t.id)));
-    await db.delete(turns).where(inArray(turns.id, seedTurns.map((t) => t.id)));
-  }
-  await db.delete(subjects).where(sql`not exists (select 1 from ${versions} v where v.subject_id = ${subjects.id})`);
+  const [project] = await db
+    .insert(projects)
+    .values({ slug: "tracker", name: "Tracker", lastCapturedAt: T[T.length - 1]?.at })
+    .onConflictDoUpdate({ target: projects.slug, set: { name: "Tracker" } })
+    .returning();
+  await db.delete(turns).where(eq(turns.projectId, project.id));
+  await db.delete(subjects).where(eq(subjects.projectId, project.id));
 
   console.log("Inserting turns…");
   const turnRows = await db
     .insert(turns)
     .values(
       T.map((t) => ({
+        projectId: project.id,
         prompt: t.prompt,
         summary: t.summary,
         status: "ready" as const,
@@ -75,20 +72,20 @@ async function main() {
   console.log("Inserting subjects…");
   const [sidebar] = await db
     .insert(subjects)
-    .values({ slug: "sidebar", name: "Sidebar", kind: "component" })
+    .values({ projectId: project.id, slug: "sidebar", name: "Sidebar", kind: "component" })
     .returning();
   const [logo, links, cta, headline, palette] = await db
     .insert(subjects)
     .values([
-      { slug: "logo", name: "Logo", kind: "asset", parentId: sidebar.id },
-      { slug: "nav-links", name: "Links", kind: "component", parentId: sidebar.id },
-      { slug: "new-project-cta", name: "New project CTA", kind: "component", parentId: sidebar.id },
-      { slug: "empty-state-headline", name: "Empty state headline", kind: "text" },
-      { slug: "palette", name: "Palette", kind: "color" },
+      { projectId: project.id, slug: "logo", name: "Logo", kind: "asset", parentId: sidebar.id },
+      { projectId: project.id, slug: "nav-links", name: "Links", kind: "component", parentId: sidebar.id },
+      { projectId: project.id, slug: "new-project-cta", name: "New project CTA", kind: "component", parentId: sidebar.id },
+      { projectId: project.id, slug: "empty-state-headline", name: "Empty state headline", kind: "text" },
+      { projectId: project.id, slug: "palette", name: "Palette", kind: "color" },
     ])
     .returning();
 
-  type V = typeof versions.$inferInsert;
+  type V = Omit<typeof versions.$inferInsert, "projectId">;
   const rows: V[] = [];
 
   console.log("Uploading sidebar screenshots and DOM snapshots…");
@@ -175,7 +172,7 @@ async function main() {
     });
   });
 
-  await db.insert(versions).values(rows);
+  await db.insert(versions).values(rows.map((r) => ({ ...r, projectId: project.id })));
 
   // Denormalized recency fields on subjects.
   for (const s of [sidebar, logo, links, cta, headline, palette]) {

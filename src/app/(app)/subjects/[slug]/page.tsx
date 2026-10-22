@@ -4,6 +4,7 @@ import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getSubjectView } from "@/db/queries";
+import { getCurrentProject } from "@/lib/project";
 import { KIND_LABEL, pagePath } from "@/lib/format";
 import { VersionGrid } from "@/components/version-grid";
 
@@ -15,7 +16,8 @@ export async function generateMetadata({ params }: PageProps<"/subjects/[slug]">
 async function SubjectPageContent({ params, searchParams }: PageProps<"/subjects/[slug]">) {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
   const hidePassed = sp.hide === "passed";
-  const view = await getSubjectView(slug, { hidePassed });
+  const project = await getCurrentProject();
+  const view = project ? await getSubjectView(project.id, slug, { hidePassed }) : null;
   if (!view) notFound();
   const { subject, parent, groups, counts, mixed, tokenOrder } = view;
 

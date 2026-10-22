@@ -8,11 +8,13 @@ import { FirstPromptLanded } from "@/components/first-prompt-landed";
 import { Poller } from "@/components/poller";
 import { redirect } from "next/navigation";
 import { previewState } from "@/lib/preview";
+import { getCurrentProject } from "@/lib/project";
 
 async function LivePageContent() {
   await connection(); // the feed shows "x min ago", so it renders per request
   const preview = await previewState();
-  let turns = await getTurns(preview === "first-prompt" ? 500 : 60);
+  const project = await getCurrentProject();
+  let turns = project ? await getTurns(project.id, preview === "first-prompt" ? 500 : 60) : [];
   const now = nowMs();
   // Nothing captured yet: a fresh install lands on Setup, with Setup selected in the sidebar.
   if (!turns.length || preview === "first-run") redirect("/setup");

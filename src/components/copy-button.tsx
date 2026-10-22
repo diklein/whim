@@ -11,7 +11,7 @@ export function CopyButton({ text, label, announce, size = "sm", variant = "ghos
   label: string;
   announce?: string;
   size?: "xs" | "sm" | "default";
-  variant?: "ghost" | "outline" | "secondary" | "default";
+  variant?: "ghost" | "outline" | "secondary" | "default" | "green";
   disabled?: boolean;
   /** Replaces the default copy icon at rest. The checkmark still confirms the copy. */
   icon?: React.ReactNode;

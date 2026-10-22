@@ -2,6 +2,10 @@
 
 import { eq, inArray } from "drizzle-orm";
 import { updateTag } from "next/cache";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { PROJECT_COOKIE, getProjectBySlug } from "./project";
+import { recordBaseline, writePaused } from "./local-projects";
 import { WHIM_TAG } from "@/db/queries";
 import { db, schema } from "@/db";
 import type { VersionStatus } from "@/db/schema";
@@ -47,4 +51,30 @@ export async function setVersionNote(id: string, note: string) {
 export async function touchTurns() {
   // Used by the poller to confirm the database is reachable.
   await db.select({ id: turns.id }).from(turns).limit(1);
+}
+
+/** Show another tracked project. The choice lives in a cookie for a year; Live is the landing page of every project. */
+export async function switchProject(slug: string) {
+  const project = await getProjectBySlug(slug);
+  if (!project) return;
+  (await cookies()).set(PROJECT_COOKIE, project.slug, { path: "/", maxAge: 60 * 60 * 24 * 365, sameSite: "lax" });
+  redirect("/");
+}
+
+/**
+ * Pause or resume capture for a project from the viewer, when the project's folder is on this machine: the same
+ * `.whim/paused` flag /whim pause writes, read by the hooks before every prompt. Resuming records a silent baseline
+ * so the next capture shows only its own changes. Returns what happened, for the toast.
+ */
+export async function setProjectPaused(slug: string, paused: boolean): Promise<{ ok: boolean; message: string }> {
+  const project = await getProjectBySlug(slug);
+  if (!project?.dir || process.env.VERCEL) return { ok: false, message: "Pause from the viewer needs the project on this machine; use /whim pause in Claude Code." };
+  try {
+    writePaused(project.dir, paused);
+  } catch {
+    return { ok: false, message: `Could not write ${project.dir}/.whim/paused.` };
+  }
+  if (paused) return { ok: true, message: `Paused capture for ${project.name}.` };
+  const baseline = await recordBaseline(project.dir);
+  return { ok: true, message: baseline ? `Resumed capture for ${project.name}. Changes made while paused are not recorded.` : `Resumed capture for ${project.name}; the next capture will include changes made while paused.` };
 }

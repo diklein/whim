@@ -26,23 +26,23 @@ export function captureStatus(last: { createdAt: Date; status: string } | null):
  * The sidebar counts only versions that render, so a subject with nothing to look at never appears
  * and its count matches what its page shows. One round trip: the four queries run together.
  */
-export async function getSidebar() {
+export async function getSidebar(projectId: string) {
   "use cache";
   cacheTag(WHIM_TAG);
   cacheLife("hours");
   const [all, shown, lastTurn, passed] = await Promise.all([
-    db.select().from(subjects),
+    db.select().from(subjects).where(eq(subjects.projectId, projectId)),
     db
       .select({ subjectId: versions.subjectId, turnId: versions.turnId, createdAt: versions.createdAt })
       .from(versions)
       .innerJoin(subjects, eq(subjects.id, versions.subjectId))
-      .where(and(ne(versions.status, "removed"), PREVIEWABLE)),
-    db.select({ createdAt: turns.createdAt, status: turns.status }).from(turns).orderBy(desc(turns.createdAt)).limit(1),
+      .where(and(eq(versions.projectId, projectId), ne(versions.status, "removed"), PREVIEWABLE)),
+    db.select({ createdAt: turns.createdAt, status: turns.status }).from(turns).where(eq(turns.projectId, projectId)).orderBy(desc(turns.createdAt)).limit(1),
     db
       .select({ n: sql<number>`count(*)::int` })
       .from(versions)
       .innerJoin(subjects, eq(subjects.id, versions.subjectId))
-      .where(and(eq(versions.status, "passed"), PREVIEWABLE)),
+      .where(and(eq(versions.projectId, projectId), eq(versions.status, "passed"), PREVIEWABLE)),
   ]);
   const stats = new Map<string, { turns: Set<string>; last: Date; first: Date }>();
   for (const v of shown) {
@@ -78,7 +78,8 @@ export async function getSidebar() {
 }
 
 export const KIND_GROUPS: { label: string; kinds: SubjectKind[] }[] = [
-  { label: "Components", kinds: ["component", "pattern"] },
+  { label: "Components", kinds: ["component"] },
+  { label: "Patterns", kinds: ["pattern"] },
   { label: "Text", kinds: ["text"] },
   { label: "Colors", kinds: ["color"] },
   { label: "Assets", kinds: ["asset"] },
@@ -99,18 +100,19 @@ async function versionItemsFor(where: ReturnType<typeof and>) {
  * Everything one subject has been, grouped by turn, newest first. A parent's view also carries its parts'
  * versions (the copy that lives inside it), so every sidebar item lands on a page with something on it.
  */
-export async function getSubjectView(slug: string, opts: { hidePassed?: boolean } = {}) {
+export async function getSubjectView(projectId: string, slug: string, opts: { hidePassed?: boolean } = {}) {
   "use cache";
   cacheTag(WHIM_TAG);
   cacheLife("hours");
   // Each query is an HTTP round trip to Neon, so all four key off the slug and run together.
-  const bySlug = db.select({ id: subjects.id }).from(subjects).where(eq(subjects.slug, slug));
-  const parentOf = db.select({ id: subjects.parentId }).from(subjects).where(eq(subjects.slug, slug));
+  const isMine = and(eq(subjects.projectId, projectId), eq(subjects.slug, slug));
+  const bySlug = db.select({ id: subjects.id }).from(subjects).where(isMine);
+  const parentOf = db.select({ id: subjects.parentId }).from(subjects).where(isMine);
   const [[subject], [parent = null], children, rows] = await Promise.all([
-    db.select().from(subjects).where(eq(subjects.slug, slug)).limit(1),
+    db.select().from(subjects).where(isMine).limit(1),
     db.select().from(subjects).where(inArray(subjects.id, parentOf)).limit(1),
     db.select().from(subjects).where(inArray(subjects.parentId, bySlug)),
-    versionItemsFor(or(eq(subjects.slug, slug), inArray(subjects.parentId, bySlug))),
+    versionItemsFor(or(isMine, inArray(subjects.parentId, bySlug))),
   ]);
   if (!subject) return null;
 
@@ -154,12 +156,12 @@ export async function getSubjectView(slug: string, opts: { hidePassed?: boolean 
 }
 
 /** Colors from the newest palette version. Unused since the canvas picker left the toolbar; kept for its return. */
-export async function getProjectPalette(): Promise<{ name: string; hex: string }[]> {
+export async function getProjectPalette(projectId: string): Promise<{ name: string; hex: string }[]> {
   const rows = await db
     .select({ text: versions.textContent })
     .from(versions)
     .innerJoin(subjects, eq(subjects.id, versions.subjectId))
-    .where(and(eq(subjects.kind, "color"), ne(versions.status, "removed")))
+    .where(and(eq(versions.projectId, projectId), eq(subjects.kind, "color"), ne(versions.status, "removed")))
     .orderBy(desc(versions.createdAt))
     .limit(1);
   try {
@@ -192,11 +194,11 @@ async function withNumbers(rows: Row[]): Promise<VersionItem[]> {
 }
 
 /** The feed: each turn with every version it produced that has something to look at. */
-export async function getTurns(limit = 50): Promise<TurnSummary[]> {
+export async function getTurns(projectId: string, limit = 50): Promise<TurnSummary[]> {
   "use cache";
   cacheTag(WHIM_TAG);
   cacheLife("hours");
-  const ts = await db.select().from(turns).orderBy(desc(turns.createdAt)).limit(limit);
+  const ts = await db.select().from(turns).where(eq(turns.projectId, projectId)).orderBy(desc(turns.createdAt)).limit(limit);
   if (!ts.length) return [];
   const rows = await versionItemsFor(and(inArray(versions.turnId, ts.map((t) => t.id)), ne(versions.status, "removed")));
   const items = (await withNumbers(rows)).filter(hasPreview);
@@ -227,11 +229,11 @@ export async function getTurn(id: string) {
   return { turn, items };
 }
 
-export async function getShelved(): Promise<VersionItem[]> {
+export async function getShelved(projectId: string): Promise<VersionItem[]> {
   "use cache";
   cacheTag(WHIM_TAG);
   cacheLife("hours");
-  const rows = await versionItemsFor(eq(versions.status, "passed"));
+  const rows = await versionItemsFor(and(eq(versions.projectId, projectId), eq(versions.status, "passed")));
   return (await withNumbers(rows)).filter(hasPreview).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 }
 

@@ -1,0 +1,18 @@
+{
+  "name": "whim",
+  "version": "0.6.0",
+  "description": "Design history for projects built with Claude Code: each prompt, what it changed, and a screenshot of every tagged element, so going back is a click.",
+  "author": {
+    "name": "David Klein"
+  },
+  "homepage": "https://github.com/diklein/whim",
+  "repository": "https://github.com/diklein/whim",
+  "license": "MIT",
+  "keywords": [
+    "design",
+    "history",
+    "screenshots",
+    "versions",
+    "ui"
+  ]
+}

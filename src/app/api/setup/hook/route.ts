@@ -2,11 +2,11 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
- * The capture hook as one download: a plain tar of hook/*.mjs, built here with no dependency.
+ * The capture hook as one download: a plain tar of plugin/hook/*.mjs, built here with no dependency.
  * Setup is then "download this, paste one prompt into Claude Code".
  */
 export async function GET() {
-  const dir = join(process.cwd(), "hook");
+  const dir = join(process.cwd(), "plugin", "hook");
   const names = (await readdir(dir)).filter((n) => n.endsWith(".mjs")).sort();
   const parts: Buffer[] = [];
   for (const name of names) {

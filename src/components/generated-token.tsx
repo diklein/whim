@@ -28,7 +28,7 @@ export function GeneratedTokenField({ as, label }: { as: "value" | "line"; label
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1">
       <Input readOnly value={value} name="whim-token" autoComplete="off" spellCheck={false} placeholder="Generating…" aria-label={label} className="min-w-48 flex-1 bg-white font-mono text-xs" />
-      <CopyButton text={value} label={`Copy ${label.toLowerCase()}`} announce="Copied" size="default" variant="default" disabled={!value}>Copy</CopyButton>
+      <CopyButton text={value} label={`Copy ${label.toLowerCase()}`} announce="Copied" size="default" variant="green" disabled={!value}>Copy</CopyButton>
     </div>
   );
 }
